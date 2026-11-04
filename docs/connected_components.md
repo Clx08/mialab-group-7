@@ -67,3 +67,62 @@ The tests cover bilateral regions, separate anatomical labels that touch each
 other, size boundaries, diagonal contacts, class-specific thresholds, unchanged
 inputs and geometry, repeated application, empty images, invalid inputs and the
 existing pipeline adapter. No patient data is required for these checks.
+
+## Decision record: structure-specific settings, 4 November 2026
+
+The experimental preset is stored once in
+`configs/connected_components_validation.json`. These settings were measured on
+the frozen 100-tree, maximum-depth-20 classifier predictions for validation
+subjects `101107`, `111716`, `115320` and `116524`. The classifier used the other
+16 subjects from the original training directory. The ten original test subjects
+remain unused.
+
+A single global threshold of 6280 gave the best mean Dice on the earlier
+ten-voxel grid, but two patient/tissue pairs became worse. A correctly predicted
+small anatomical structure can also be smaller than that shared cutoff. We
+therefore select thresholds independently for each class, requiring that none
+of the four observed patient Dice values decreases relative to no filtering.
+Among admissible settings, maximize the four-patient class mean, breaking ties
+in favor of the smallest threshold. Include 0 as an identity fallback.
+
+| Label | Structure | Minimum size (voxels) | Reason |
+| ---: | --- | ---: | --- |
+| 1 | White matter | 8940 | Best admissible class mean; all four validation subjects improve. |
+| 2 | Grey matter | 10840 | Best admissible class mean; all four validation subjects improve. |
+| 3 | Hippocampus | 0 | Mean-only selection would use 160, but it degrades subject 116524. Preserve this class. |
+| 4 | Amygdala | 0 | Mean-only selection would use 40, but it degrades subject 116524. Preserve this class. |
+| 5 | Thalamus | 60 | Smallest admissible cutoff attaining the best class mean; all four subjects improve. |
+
+The combined preset changes macro Dice from 0.476210 to 0.490880: 12 patient/tissue
+pairs improve, eight are unchanged, and none declines on these four patients.
+The former global 6280 setting reached 0.491849 but degraded two pairs. This
+decision favors observed patient-wise preservation over the highest global mean.
+Zero does not mean a class never needs processing; it disables this size filter
+because no positive candidate met the chosen benefit-and-preservation rule.
+
+This rule was motivated by earlier results on the same validation set. It does
+not guarantee preservation of every anatomical detail or of future patients.
+The preset is exploratory and must be coordinated with Ariana before adoption
+as the group's common reference. Its scores do not validate it for a different
+classifier or preprocessing pipeline.
+
+Load it explicitly through the pymia adapter:
+
+```python
+params = ImagePostProcessingParameters.from_json('configs/connected_components_validation.json')
+filtered = ImagePostProcessing().execute(prediction, params)
+```
+
+Or pass `component_config='configs/connected_components_validation.json'` with
+`simple_post=True` to the existing `post_process`/`post_process_batch` functions.
+It cannot be combined with `min_component_size` or `component_connectivity`.
+The course entry point also accepts:
+
+```powershell
+python pipeline.py --postprocess_config configs/connected_components_validation.json
+```
+
+This explicitly applies the preset to whatever classifier that invocation
+trains; it does not change the classifier's settings. The course default is still
+one shallow tree, whereas the reported validation used the frozen 100-tree
+model. Omitting the option preserves the original unfiltered baseline.

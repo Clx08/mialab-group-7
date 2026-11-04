@@ -2,6 +2,9 @@
 
 Image post-processing aims to alter images such that they depict a desired representation.
 """
+import json
+from pathlib import Path
+
 # import numpy as np
 # import pydensecrf.densecrf as crf
 # import pydensecrf.utils as crf_util
@@ -17,6 +20,32 @@ class ImagePostProcessingParameters(pymia_fltr.FilterParams):
     def __init__(self, min_size_voxels=0, connectivity: int = 6):
         self.min_size_voxels = min_size_voxels
         self.connectivity = connectivity
+
+    @classmethod
+    def from_json(cls, path):
+        """Load an explicit, validated class-specific experimental preset.
+
+        Validation provenance in the JSON documents where a preset was selected;
+        loading it does not establish validity for a different classifier.
+        """
+        config = json.loads(Path(path).read_text(encoding='utf-8'))
+        if not isinstance(config, dict):
+            raise TypeError('The component preset must be a JSON object.')
+        if type(config.get('schema_version')) is not int or config['schema_version'] != 1:
+            raise ValueError('Unsupported component preset schema version.')
+        if config.get('threshold_unit') != 'voxels':
+            raise ValueError('Component thresholds must be expressed in voxels.')
+        if type(config.get('removal_label')) is not int or config['removal_label'] != 0:
+            raise ValueError('Removed voxels must become background label 0.')
+        connectivity = config.get('connectivity')
+        if type(connectivity) is not int or connectivity not in (6, 26):
+            raise ValueError('Preset connectivity must be 6 or 26.')
+        values = config.get('min_size_voxels')
+        if not isinstance(values, dict) or set(values) != {'1', '2', '3', '4', '5'}:
+            raise ValueError('The preset must explicitly specify tissue labels 1 through 5.')
+        if any(type(value) is not int or value < 0 for value in values.values()):
+            raise ValueError('Preset component sizes must be non-negative integers.')
+        return cls({int(label): value for label, value in values.items()}, connectivity)
 
 
 class ImagePostProcessing(pymia_fltr.Filter):

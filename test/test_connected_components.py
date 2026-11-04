@@ -7,8 +7,10 @@ course data, ground-truth image or trained model.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -192,6 +194,89 @@ class ConnectedComponentFilterTests(unittest.TestCase):
         self.assert_array_equal(integrated, expected)
         self.assert_image_contract(integrated, image)
         self.assert_array_equal(image, array)
+
+    def test_json_preset_loads_class_thresholds_and_pipeline_applies_it(self):
+        preset = {
+            "schema_version": 1,
+            "connectivity": 6,
+            "threshold_unit": "voxels",
+            "removal_label": 0,
+            "min_size_voxels": {"1": 2, "2": 0, "3": 0, "4": 0, "5": 0},
+            "status": "experimental_validation",
+        }
+        array = np.zeros((6, 7, 9), dtype=np.uint8)
+        array[1, 1, 1:3] = 1  # This class-1 component meets the two-voxel threshold.
+        array[4, 5, 7] = 1  # This class-1 singleton must be removed.
+        array[4, 5, 8] = 2  # An adjacent class-2 singleton has a zero threshold.
+        expected = array.copy()
+        expected[4, 5, 7] = 0
+        image = make_image(array, physical_geometry=True)
+        with tempfile.TemporaryDirectory(prefix="mialab-cc-preset-") as directory:
+            path = Path(directory) / "experimental.json"
+            path.write_text(json.dumps(preset), encoding="utf-8")
+
+            parameters = ImagePostProcessingParameters.from_json(path)
+            self.assertIsInstance(parameters, ImagePostProcessingParameters)
+            self.assertEqual(parameters.min_size_voxels, {1: 2, 2: 0, 3: 0, 4: 0, 5: 0})
+            self.assertTrue(all(type(label) is int for label in parameters.min_size_voxels))
+            self.assertEqual(parameters.connectivity, 6)
+            direct = ImagePostProcessing().execute(image, parameters)
+            integrated = post_process(SimpleNamespace(id_="synthetic"), image, None,
+                                      simple_post=True, component_config=str(path))
+            baseline = post_process(SimpleNamespace(id_="synthetic"), image, None, simple_post=True)
+
+            self.assert_array_equal(direct, expected)
+            self.assert_array_equal(integrated, expected)
+            self.assert_array_equal(baseline, array)
+            self.assert_image_contract(integrated, image)
+            self.assert_array_equal(image, array)
+            for explicit_override in ({"min_component_size": 0}, {"min_component_size": {1: 2}},
+                                      {"component_connectivity": 6}, {"component_connectivity": 26}):
+                with self.subTest(explicit_override=explicit_override):
+                    with self.assertRaises(ValueError):
+                        post_process(SimpleNamespace(id_="synthetic"), image, None,
+                                     simple_post=True, component_config=str(path), **explicit_override)
+
+    def test_json_preset_rejects_invalid_schema_units_labels_and_thresholds(self):
+        valid = {
+            "schema_version": 1,
+            "connectivity": 6,
+            "threshold_unit": "voxels",
+            "removal_label": 0,
+            "min_size_voxels": {"1": 2, "2": 0, "3": 0, "4": 0, "5": 0},
+            "status": "experimental_validation",
+        }
+        cases = []
+        for field, value in (("schema_version", 2), ("schema_version", True),
+                             ("threshold_unit", "mm3"), ("removal_label", 1),
+                             ("removal_label", False), ("connectivity", 18),
+                             ("connectivity", True)):
+            payload = json.loads(json.dumps(valid))
+            payload[field] = value
+            cases.append((f"{field}={value!r}", payload))
+        for label, value in (("1", True), ("1", -1), ("1", 2.0), ("1", "2"),
+                             ("0", 2), ("6", 2), ("01", 2)):
+            payload = json.loads(json.dumps(valid))
+            payload["min_size_voxels"][label] = value
+            cases.append((f"threshold[{label!r}]={value!r}", payload))
+        missing_class = json.loads(json.dumps(valid))
+        del missing_class["min_size_voxels"]["5"]
+        cases.append(("missing_class_5", missing_class))
+        empty_mapping = json.loads(json.dumps(valid))
+        empty_mapping["min_size_voxels"] = {}
+        cases.append(("empty_threshold_mapping", empty_mapping))
+        cases.append(("non_object_document", []))
+
+        with tempfile.TemporaryDirectory(prefix="mialab-cc-invalid-preset-") as directory:
+            path = Path(directory) / "invalid.json"
+            for name, payload in cases:
+                with self.subTest(case=name):
+                    path.write_text(json.dumps(payload), encoding="utf-8")
+                    with self.assertRaises((TypeError, ValueError)):
+                        ImagePostProcessingParameters.from_json(path)
+            path.write_text("{invalid json", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                ImagePostProcessingParameters.from_json(path)
 
     def test_invalid_scalar_thresholds_are_rejected(self):
         image = make_image(np.zeros((3, 4, 5), dtype=np.uint8))

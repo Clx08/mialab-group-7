@@ -33,7 +33,8 @@ LOADING_KEYS = [structure.BrainImageTypes.T1w,
                 structure.BrainImageTypes.RegistrationTransform]  # the list of data we will load
 
 
-def main(result_dir: str, data_atlas_dir: str, data_train_dir: str, data_test_dir: str):
+def main(result_dir: str, data_atlas_dir: str, data_train_dir: str, data_test_dir: str,
+         postprocess_config: str = None):
     """Brain tissue segmentation using decision forests.
 
     The main routine executes the medical image analysis pipeline:
@@ -47,6 +48,11 @@ def main(result_dir: str, data_atlas_dir: str, data_train_dir: str, data_test_di
         - Post-processing of the segmentation
         - Evaluation of the segmentation
     """
+
+    # Reject invalid explicit presets before the expensive training stage.
+    if postprocess_config is not None:
+        from mialab.filtering.postprocessing import ImagePostProcessingParameters
+        ImagePostProcessingParameters.from_json(postprocess_config)
 
     # load atlas images
     putil.load_atlas_images(data_atlas_dir)
@@ -125,6 +131,8 @@ def main(result_dir: str, data_atlas_dir: str, data_train_dir: str, data_test_di
 
     # post-process segmentation and evaluate with post-processing
     post_process_params = {'simple_post': True}
+    if postprocess_config is not None:
+        post_process_params['component_config'] = postprocess_config
     images_post_processed = putil.post_process_batch(images_test, images_prediction, images_probabilities,
                                                      post_process_params, multi_process=True)
 
@@ -190,5 +198,13 @@ if __name__ == "__main__":
         help='Directory with testing data.'
     )
 
+    parser.add_argument(
+        '--postprocess_config', '--postprocess-config',
+        type=str,
+        default=None,
+        help='Optional JSON connected-component preset. Omitting it preserves the unfiltered baseline.'
+    )
+
     args = parser.parse_args()
-    main(args.result_dir, args.data_atlas_dir, args.data_train_dir, args.data_test_dir)
+    main(args.result_dir, args.data_atlas_dir, args.data_train_dir, args.data_test_dir,
+         args.postprocess_config)

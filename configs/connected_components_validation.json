@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "status": "experimental_validation",
+  "connectivity": 6,
+  "threshold_unit": "voxels",
+  "removal_label": 0,
+  "min_size_voxels": {
+    "1": 8940,
+    "2": 10840,
+    "3": 0,
+    "4": 0,
+    "5": 60
+  },
+  "selection_rule": "For a class, no validation subject may have a Dice lower than its unfiltered Dice by more than 1e-12. For each class, maximize mean Dice across four validation subjects among admissible thresholds.",
+  "validation_subjects": [
+    "101107",
+    "111716",
+    "115320",
+    "116524"
+  ],
+  "model": "forest_100trees, max_depth=20",
+  "classifier_source_commit": "c271c2a08998512fb07c53c173e72bdcc0f156e5",
+  "baseline_protocol_sha256": "c7a9b07287be56589f0f80ce8171f8eda95d049fd416556b15d1c493a542aef0",
+  "rationale": "Anatomical classes differ in size. A high shared cutoff can erase true small structures. A mean-only objective can hide an individual patient degradation."
+}

@@ -2,13 +2,21 @@
 
 Image post-processing aims to alter images such that they depict a desired representation.
 """
-import warnings
-
 # import numpy as np
 # import pydensecrf.densecrf as crf
 # import pydensecrf.utils as crf_util
 import pymia.filtering.filter as pymia_fltr
 import SimpleITK as sitk
+
+from mialab.filtering.connected_components import filter_small_components
+
+
+class ImagePostProcessingParameters(pymia_fltr.FilterParams):
+    """Connected-component filtering parameters; zero preserves the baseline."""
+
+    def __init__(self, min_size_voxels=0, connectivity: int = 6):
+        self.min_size_voxels = min_size_voxels
+        self.connectivity = connectivity
 
 
 class ImagePostProcessing(pymia_fltr.Filter):
@@ -18,8 +26,8 @@ class ImagePostProcessing(pymia_fltr.Filter):
         """Initializes a new instance of the ImagePostProcessing class."""
         super().__init__()
 
-    def execute(self, image: sitk.Image, params: pymia_fltr.FilterParams = None) -> sitk.Image:
-        """Registers an image.
+    def execute(self, image: sitk.Image, params: ImagePostProcessingParameters = None) -> sitk.Image:
+        """Removes small connected regions independently for each tissue label.
 
         Args:
             image (sitk.Image): The image.
@@ -29,10 +37,11 @@ class ImagePostProcessing(pymia_fltr.Filter):
             sitk.Image: The post-processed image.
         """
 
-        # todo: replace this filter by a post-processing - or do we need post-processing at all?
-        warnings.warn('No post-processing implemented. Can you think about something?')
-
-        return image
+        if params is None:
+            params = ImagePostProcessingParameters()
+        if not isinstance(params, ImagePostProcessingParameters):
+            raise TypeError('Expected ImagePostProcessingParameters.')
+        return filter_small_components(image, params.min_size_voxels, params.connectivity)
 
     def __str__(self):
         """Gets a printable string representation.

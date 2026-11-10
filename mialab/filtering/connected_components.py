@@ -13,6 +13,7 @@ SCALAR_INTEGER_PIXEL_IDS = (
     sitk.sitkInt32, sitk.sitkUInt32, sitk.sitkInt64, sitk.sitkUInt64,
 )
 SizeThreshold = Union[int, Mapping[int, int]]
+Connectivity = Union[int, Mapping[int, int]]
 
 
 def _non_negative_integer(value, name: str) -> int:
@@ -37,8 +38,27 @@ def _thresholds(min_size_voxels: SizeThreshold) -> Dict[int, int]:
     return {label: threshold for label in TISSUE_LABELS}
 
 
+def _connectivities(connectivity: Connectivity) -> Dict[int, int]:
+    values = {label: 6 for label in TISSUE_LABELS}
+    if isinstance(connectivity, Mapping):
+        requested = connectivity.items()
+    else:
+        requested = ((label, connectivity) for label in TISSUE_LABELS)
+    for label, value in requested:
+        if isinstance(label, bool) or not isinstance(label, Integral):
+            raise TypeError('Connectivity keys must be integer tissue labels 1 to 5.')
+        if label not in TISSUE_LABELS:
+            raise ValueError('Connectivity keys must be tissue labels 1 to 5.')
+        if isinstance(value, bool) or not isinstance(value, Integral):
+            raise TypeError('connectivity must be the integer 6 or 26 for each tissue.')
+        if value not in (6, 26):
+            raise ValueError('Supported 3-D connectivities are 6 and 26.')
+        values[int(label)] = int(value)
+    return values
+
+
 def filter_small_components(image: sitk.Image, min_size_voxels: SizeThreshold = 0,
-                            connectivity: int = 6) -> sitk.Image:
+                            connectivity: Connectivity = 6) -> sitk.Image:
     """Filter a predicted multiclass segmentation, without using ground truth.
 
     Each tissue label is processed independently. Components strictly smaller
@@ -54,7 +74,8 @@ def filter_small_components(image: sitk.Image, min_size_voxels: SizeThreshold = 
             from tissue label to minimum size. Unspecified labels are unchanged.
             A threshold of 0 or 1 preserves every component. Units are voxels.
         connectivity: 6 for face connectivity, or 26 for face/edge/vertex
-            connectivity. All operations use the complete 3-D volume.
+            connectivity. May also map tissue labels to 6 or 26; unspecified
+            tissues use 6. All operations use the complete 3-D volume.
 
     Returns:
         A new image with the same pixel type, size, spacing, origin and direction.
@@ -75,10 +96,7 @@ def filter_small_components(image: sitk.Image, min_size_voxels: SizeThreshold = 
         raise TypeError('The predicted label image must use an integer pixel type.')
     if not np.all(np.isin(np.unique(values), (0,) + TISSUE_LABELS)):
         raise ValueError('The predicted image contains labels outside 0 to 5.')
-    if isinstance(connectivity, bool) or not isinstance(connectivity, Integral):
-        raise TypeError('connectivity must be the integer 6 or 26.')
-    if connectivity not in (6, 26):
-        raise ValueError('Supported 3-D connectivities are 6 and 26.')
+    connectivities = _connectivities(connectivity)
     thresholds = _thresholds(min_size_voxels)
 
     output = sitk.Image(image)
@@ -88,7 +106,7 @@ def filter_small_components(image: sitk.Image, min_size_voxels: SizeThreshold = 
             continue
         binary = image == label
         component_filter = sitk.ConnectedComponentImageFilter()
-        component_filter.SetFullyConnected(connectivity == 26)
+        component_filter.SetFullyConnected(connectivities[label] == 26)
         components = component_filter.Execute(binary)
         size_filter = sitk.RelabelComponentImageFilter()
         size_filter.SetMinimumObjectSize(min(threshold, image.GetNumberOfPixels() + 1))

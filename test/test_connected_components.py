@@ -115,6 +115,31 @@ class ConnectedComponentFilterTests(unittest.TestCase):
         self.assert_array_equal(result, expected)
         self.assertEqual(set(np.unique(sitk.GetArrayFromImage(result))), {0, 2, 3, 4, 5})
 
+    def test_connectivity_can_differ_by_tissue_without_joining_other_labels(self):
+        array = np.zeros((8, 9, 10), dtype=np.int16)
+        array[1, 1, 1] = array[2, 2, 2] = array[3, 3, 3] = 3
+        array[1, 5, 5] = array[2, 6, 6] = array[3, 7, 7] = 5
+        array[6, 1, 1] = array[6, 2, 2] = 2
+        expected = array.copy()
+        expected[expected == 5] = 0
+        expected[expected == 2] = 0
+        image = make_image(array, physical_geometry=True)
+        # Only hippocampus uses corner contacts; unspecified grey matter uses 6.
+        once = filter_small_components(image, 3, connectivity={3: 26, 5: 6})
+        twice = filter_small_components(once, 3, connectivity={3: 26, 5: 6})
+        self.assert_array_equal(once, expected)
+        self.assert_array_equal(twice, expected)
+        self.assert_array_equal(image, array)
+        self.assert_image_contract(once, image)
+
+    def test_invalid_per_tissue_connectivity_is_rejected_even_when_filter_disabled(self):
+        image = make_image(np.zeros((3, 4, 5), dtype=np.uint8))
+        for mapping in ({0: 6}, {6: 6}, {True: 6}, {1.0: 6}, {'3': 26},
+                        {3: 18}, {3: True}, {3: 6.0}, {3: None}, {3: '26'}):
+            with self.subTest(mapping=mapping):
+                with self.assertRaises((TypeError, ValueError)):
+                    filter_small_components(image, connectivity=mapping)
+
     def test_threshold_zero_and_one_are_identity_for_supported_integer_dtypes(self):
         original = np.random.default_rng(71).integers(0, 6, size=(5, 6, 7))
         for dtype in (np.uint8, np.uint16, np.int16, np.int32):
@@ -286,6 +311,114 @@ class ConnectedComponentFilterTests(unittest.TestCase):
             with self.subTest(threshold=threshold):
                 with self.assertRaises(exception):
                     filter_small_components(image, min_size_voxels=threshold)
+
+    def test_spacing_guard_accepts_calibrated_resolution_and_small_header_roundoff(self):
+        array = np.zeros((5, 6, 8), dtype=np.uint8)
+        array[1, 1, 1:3] = 1
+        array[3, 4, 6] = 1
+        expected = array.copy()
+        expected[3, 4, 6] = 0
+        params = ImagePostProcessingParameters({1: 2}, expected_spacing_mm=(1, 1, 1))
+        for spacing in ((1.0, 1.0, 1.0), (1.0 + 0.5e-6, 1.0, 1.0)):
+            with self.subTest(spacing=spacing):
+                image = make_image(array)
+                image.SetSpacing(spacing)
+                result = ImagePostProcessing().execute(image, params)
+                self.assert_array_equal(result, expected)
+                self.assert_image_contract(result, image)
+                self.assert_array_equal(image, array)
+
+    def test_guarded_preset_rejects_other_resolution_through_existing_pipeline(self):
+        preset = {
+            "schema_version": 2, "expected_spacing_mm": [1.0, 1.0, 1.0],
+            "connectivity": 6, "threshold_unit": "voxels", "removal_label": 0,
+            "min_size_voxels": {"1": 2, "2": 0, "3": 0, "4": 0, "5": 0},
+        }
+        array = np.zeros((4, 5, 6), dtype=np.uint8)
+        array[1, 2, 3] = 1
+        with tempfile.TemporaryDirectory(prefix="mialab-cc-spacing-") as directory:
+            path = Path(directory) / "guarded.json"
+            path.write_text(json.dumps(preset), encoding="utf-8")
+            params = ImagePostProcessingParameters.from_json(path)
+            self.assertEqual(params.expected_spacing_mm, (1.0, 1.0, 1.0))
+            matched = post_process(SimpleNamespace(id_="matching"), make_image(array), None,
+                                   simple_post=True, component_config=str(path))
+            self.assert_array_equal(matched, np.zeros_like(array))
+            for spacing in ((2.0, 2.0, 2.0), (0.5, 1.0, 2.0), (1.0 + 2e-6, 1.0, 1.0)):
+                with self.subTest(spacing=spacing):
+                    image = make_image(array)
+                    image.SetSpacing(spacing)
+                    with self.assertRaisesRegex(ValueError, 'voxel thresholds.*resolution'):
+                        post_process(SimpleNamespace(id_="mismatch"), image, None,
+                                     simple_post=True, component_config=str(path))
+                    self.assert_array_equal(image, array)
+                    self.assertEqual(image.GetSpacing(), spacing)
+
+    def test_spacing_metadata_and_schema_two_reject_invalid_values(self):
+        valid = {
+            "schema_version": 2, "expected_spacing_mm": [1, 1, 1],
+            "connectivity": 6, "threshold_unit": "voxels", "removal_label": 0,
+            "min_size_voxels": {str(label): 0 for label in range(1, 6)},
+        }
+        cases = (None, [], [1, 1], [1, 1, 1, 1], '1,1,1', [True, 1, 1],
+                 ['1', 1, 1], [0, 1, 1], [-1, 1, 1], [float('nan'), 1, 1],
+                 [float('inf'), 1, 1], [float('-inf'), 1, 1])
+        with tempfile.TemporaryDirectory(prefix="mialab-cc-spacing-invalid-") as directory:
+            path = Path(directory) / "invalid.json"
+            for spacing in cases:
+                with self.subTest(spacing=spacing):
+                    preset = dict(valid, expected_spacing_mm=spacing)
+                    path.write_text(json.dumps(preset), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        ImagePostProcessingParameters.from_json(path)
+            missing = dict(valid)
+            del missing['expected_spacing_mm']
+            path.write_text(json.dumps(missing), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                ImagePostProcessingParameters.from_json(path)
+        for spacing in cases[1:]:
+            with self.subTest(direct_spacing=spacing):
+                with self.assertRaises(ValueError):
+                    ImagePostProcessingParameters(expected_spacing_mm=spacing)
+
+    def test_schema_two_tissue_connectivity_round_trips_through_pipeline(self):
+        preset = {
+            "schema_version": 2, "expected_spacing_mm": [1, 1, 1],
+            "connectivity": {"1": 6, "2": 6, "3": 26, "4": 6, "5": 6},
+            "threshold_unit": "voxels", "removal_label": 0,
+            "min_size_voxels": {str(label): 3 for label in range(1, 6)},
+        }
+        array = np.zeros((7, 8, 9), dtype=np.uint8)
+        array[1, 1, 1] = array[2, 2, 2] = array[3, 3, 3] = 3
+        array[1, 4, 4] = array[2, 5, 5] = array[3, 6, 6] = 5
+        expected = array.copy()
+        expected[expected == 5] = 0
+        with tempfile.TemporaryDirectory(prefix="mialab-cc-tissue-connectivity-") as directory:
+            path = Path(directory) / "mixed.json"
+            path.write_text(json.dumps(preset), encoding='utf-8')
+            params = ImagePostProcessingParameters.from_json(path)
+            self.assertEqual(params.connectivity, {1: 6, 2: 6, 3: 26, 4: 6, 5: 6})
+            result = post_process(SimpleNamespace(id_='mixed'), make_image(array), None,
+                                  simple_post=True, component_config=str(path))
+            self.assert_array_equal(result, expected)
+            for invalid in ({'1': 6}, dict(preset['connectivity'], **{'3': True}),
+                            dict(preset['connectivity'], **{'3': 18}),
+                            dict(preset['connectivity'], **{'0': 6}),
+                            dict(preset['connectivity'], **{'3': 26.0})):
+                with self.subTest(connectivity=invalid):
+                    path.write_text(json.dumps(dict(preset, connectivity=invalid)), encoding='utf-8')
+                    with self.assertRaises(ValueError):
+                        ImagePostProcessingParameters.from_json(path)
+
+    def test_spacing_guard_keeps_readable_input_errors(self):
+        params = ImagePostProcessingParameters(expected_spacing_mm=(1, 1, 1))
+        for invalid in (None, np.zeros((3, 4, 5), dtype=np.uint8), 'image'):
+            with self.subTest(type=type(invalid).__name__):
+                with self.assertRaises(TypeError):
+                    ImagePostProcessing().execute(invalid, params)
+        image = sitk.GetImageFromArray(np.zeros((4, 5), dtype=np.uint8))
+        with self.assertRaisesRegex(ValueError, 'three-dimensional'):
+            ImagePostProcessing().execute(image, params)
 
     def test_invalid_threshold_mapping_keys_and_values_are_rejected(self):
         image = make_image(np.zeros((3, 4, 5), dtype=np.uint8))

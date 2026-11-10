@@ -13,7 +13,8 @@ train a classifier, fill holes or select just one largest region per tissue.
   to a non-negative integer. Unspecified classes are left unchanged.
 - A component is removed only when its voxel count is strictly below its
   class threshold. A component exactly at the threshold survives.
-- `connectivity`: 6 (faces) or 26 (faces, edges and vertices).
+- `connectivity`: 6 (faces), 26 (faces, edges and vertices), or a mapping
+  from tissue label to 6 or 26. Unspecified tissues in a mapping use 6.
 - Removed voxels become background (0). This can create internal background
   regions; no replacement tissue is inferred.
 - Output: a new image with unchanged anatomical IDs, pixel type, size, spacing,
@@ -39,7 +40,7 @@ prediction files, connectivity, threshold units, and reassignment policy.
 
 ## Pipeline integration
 
-`ImagePostProcessingParameters(min_size_voxels=0, connectivity=6)` adapts the
+`ImagePostProcessingParameters(min_size_voxels=0, connectivity=6, expected_spacing_mm=None)` adapts the
 function to the existing pymia filter interface. In `pipeline.py`, an explicit
 configuration can be passed to the existing post-processing batch call:
 
@@ -70,8 +71,10 @@ existing pipeline adapter. No patient data is required for these checks.
 
 ## Decision record: structure-specific settings, 4 November 2026
 
-The experimental preset is stored once in
-`configs/connected_components_validation.json`. These settings were measured on
+The initial experimental preset was introduced in commit `3f33884`. The table
+below records that initial decision; the current preset at
+`configs/connected_components_validation.json` is described in the update below.
+These settings were measured on
 the frozen 100-tree, maximum-depth-20 classifier predictions for validation
 subjects `101107`, `111716`, `115320` and `116524`. The classifier used the other
 16 subjects from the original training directory. The ten original test subjects
@@ -126,3 +129,75 @@ This explicitly applies the preset to whatever classifier that invocation
 trains; it does not change the classifier's settings. The course default is still
 one shallow tree, whereas the reported validation used the frozen 100-tree
 model. Omitting the option preserves the original unfiltered baseline.
+
+## Decision update: class-specific connectivity, 10 November 2026
+
+The previous conservative preset is the comparator. Before scoring the new
+candidates, the experiment declared that a change must increase class-mean Dice
+and must not decrease any of the four patients' Dice relative to that previous
+preset (tolerance `1e-12`). The search compares 26-connectivity on the same
+ten-voxel threshold grid, with the previous class setting as fallback. It does
+not retune the classifier, reuse training predictions for scoring, or access the
+ten original test patients.
+
+With 6-connectivity, voxels that meet only at an edge or corner belong to
+separate groups. Using 26-connectivity can keep such a group together before
+applying its size cutoff. This is a candidate definition of connectivity, not
+proof of anatomical correctness. At the old cutoffs, 26-connectivity for all
+tissues reduces mean Dice from `0.490880` to `0.482357` and worsens 12 of 20
+patient/tissue pairs. That shared change is rejected.
+
+Only the hippocampus has a strictly better admissible 26-connectivity setting:
+
+| Structure | Minimum size (voxels) | Connectivity | Previous mean Dice | Current mean Dice |
+| --- | ---: | ---: | ---: | ---: |
+| White matter | 8940 | 6 | 0.797856 | 0.797856 |
+| Grey matter | 10840 | 6 | 0.587070 | 0.587070 |
+| Hippocampus | 30 | 26 | 0.283449 | 0.286951 |
+| Amygdala | 0 (disabled) | 6 | 0.230954 | 0.230954 |
+| Thalamus | 60 | 6 | 0.555072 | 0.555072 |
+
+Overall macro Dice increases from `0.4908802735` to `0.4915805383`.
+Relative to the previous preset, four patient/tissue scores improve, sixteen
+are unchanged, and none decreases. Hippocampus Dice improves by at least
+`0.0009863455` per patient. Other tissues are voxel-for-voxel identical to the
+previous filtered outputs. Relative to the unfiltered classifier, the current
+preset improves sixteen pairs and leaves four unchanged.
+
+Post-selection error accounting shows that the new hippocampus cleanup removes
+2027 voxels across the four patients: 1985 false positives and 42 true positives
+(0, 0, 21 and 21 correct voxels removed in subject order 101107, 111716, 115320,
+116524). Better Dice does not mean preservation of every correct anatomical
+detail. The four reused validation cases do not establish performance on new
+patients, and repeated parameter selection can overfit them. Keep the current
+settings fixed before any independent final evaluation.
+
+### Calibrated spacing and compatibility
+
+The current preset uses schema version 2 and explicitly records
+`expected_spacing_mm: [1.0, 1.0, 1.0]`. The adapter checks every spacing axis
+against that value with absolute tolerance `1e-6` and zero relative tolerance.
+It rejects incompatible resolution before filtering, including a voxel with the
+same volume but different axis spacing. It does not resample the image or
+silently scale the thresholds. This is an application guard, not validation on
+other resolutions or classifiers.
+
+Schema 2 requires the spacing field and allows an explicit five-tissue
+connectivity mapping. An older loader rejects schema 2 instead of silently
+ignoring these requirements. Schema-1 scalar-connectivity presets remain
+supported. The direct `filter_small_components` function still uses voxel
+thresholds without imposing a calibrated spacing; callers of that low-level
+API are responsible for choosing suitable parameters.
+
+```python
+params = ImagePostProcessingParameters.from_json('configs/connected_components_validation.json')
+filtered = ImagePostProcessing().execute(prediction, params)
+
+# Direct use, with explicit caller-selected voxel thresholds:
+filtered = filter_small_components(prediction, {1: 8940, 2: 10840, 3: 30, 5: 60},
+                                   connectivity={3: 26})
+```
+
+The default adapter remains neutral. Validation uses the saved 100-tree,
+maximum-depth-20 classifier predictions; loading these settings into the course
+pipeline does not make them validated for its different default classifier.

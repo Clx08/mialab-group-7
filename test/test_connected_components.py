@@ -27,7 +27,7 @@ if str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
 from mialab.filtering.connected_components import filter_small_components
-from mialab.filtering.postprocessing import ImagePostProcessing, ImagePostProcessingParameters
+from mialab.filtering.postprocessing import ConnectedComponentPostProcessing, ImagePostProcessingParameters
 from mialab.utilities.pipeline_utilities import post_process
 
 
@@ -199,23 +199,26 @@ class ConnectedComponentFilterTests(unittest.TestCase):
 
         self.assert_array_equal(result, array)
 
-    def test_pipeline_adapters_apply_parameters_and_default_to_identity(self):
+    def test_pipeline_adapters_keep_baseline_opening_and_component_filtering_separate(self):
         array = np.zeros((5, 6, 8), dtype=np.uint8)
         array[1, 1, 1:3] = 3
         array[3, 4, 6] = 5
         expected = array.copy()
         expected[3, 4, 6] = 0
         image = make_image(array, physical_geometry=True)
-        adapter = ImagePostProcessing()
+        adapter = ConnectedComponentPostProcessing()
 
         self.assert_array_equal(adapter.execute(image), array)
         direct = adapter.execute(image, ImagePostProcessingParameters(min_size_voxels=2, connectivity=6))
-        integrated_default = post_process(SimpleNamespace(id_="synthetic"), image, None, simple_post=True)
+        baseline = post_process(SimpleNamespace(id_="synthetic"), image, None)
+        opened = post_process(SimpleNamespace(id_="synthetic"), image, None, simple_post=True)
         integrated = post_process(SimpleNamespace(id_="synthetic"), image, None, simple_post=True,
                                   min_component_size=2, component_connectivity=6)
 
         self.assert_array_equal(direct, expected)
-        self.assert_array_equal(integrated_default, array)
+        self.assert_array_equal(baseline, array)
+        self.assert_array_equal(opened, np.zeros_like(array))
+        self.assert_image_contract(opened, image)
         self.assert_array_equal(integrated, expected)
         self.assert_image_contract(integrated, image)
         self.assert_array_equal(image, array)
@@ -245,10 +248,10 @@ class ConnectedComponentFilterTests(unittest.TestCase):
             self.assertEqual(parameters.min_size_voxels, {1: 2, 2: 0, 3: 0, 4: 0, 5: 0})
             self.assertTrue(all(type(label) is int for label in parameters.min_size_voxels))
             self.assertEqual(parameters.connectivity, 6)
-            direct = ImagePostProcessing().execute(image, parameters)
+            direct = ConnectedComponentPostProcessing().execute(image, parameters)
             integrated = post_process(SimpleNamespace(id_="synthetic"), image, None,
                                       simple_post=True, component_config=str(path))
-            baseline = post_process(SimpleNamespace(id_="synthetic"), image, None, simple_post=True)
+            baseline = post_process(SimpleNamespace(id_="synthetic"), image, None)
 
             self.assert_array_equal(direct, expected)
             self.assert_array_equal(integrated, expected)
@@ -323,7 +326,7 @@ class ConnectedComponentFilterTests(unittest.TestCase):
             with self.subTest(spacing=spacing):
                 image = make_image(array)
                 image.SetSpacing(spacing)
-                result = ImagePostProcessing().execute(image, params)
+                result = ConnectedComponentPostProcessing().execute(image, params)
                 self.assert_array_equal(result, expected)
                 self.assert_image_contract(result, image)
                 self.assert_array_equal(image, array)
@@ -415,10 +418,10 @@ class ConnectedComponentFilterTests(unittest.TestCase):
         for invalid in (None, np.zeros((3, 4, 5), dtype=np.uint8), 'image'):
             with self.subTest(type=type(invalid).__name__):
                 with self.assertRaises(TypeError):
-                    ImagePostProcessing().execute(invalid, params)
+                    ConnectedComponentPostProcessing().execute(invalid, params)
         image = sitk.GetImageFromArray(np.zeros((4, 5), dtype=np.uint8))
         with self.assertRaisesRegex(ValueError, 'three-dimensional'):
-            ImagePostProcessing().execute(image, params)
+            ConnectedComponentPostProcessing().execute(image, params)
 
     def test_invalid_threshold_mapping_keys_and_values_are_rejected(self):
         image = make_image(np.zeros((3, 4, 5), dtype=np.uint8))

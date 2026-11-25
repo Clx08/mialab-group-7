@@ -41,7 +41,7 @@ prediction files, connectivity, threshold units, and reassignment policy.
 ## Pipeline integration
 
 `ImagePostProcessingParameters(min_size_voxels=0, connectivity=6, expected_spacing_mm=None)` adapts the
-function to the existing pymia filter interface. In `pipeline.py`, an explicit
+function to the existing pymia filter interface through ConnectedComponentPostProcessing. In `pipeline.py`, an explicit
 configuration can be passed to the existing post-processing batch call:
 
 ```python
@@ -52,9 +52,11 @@ post_process_params = {
 }
 ```
 
-Leaving out the new settings preserves the default unfiltered baseline. This
-method does not depend on probability images. Other post-processing methods can
-remain independent and be compared against exactly the same raw predictions.
+With simple_post enabled and no component settings, the pipeline applies
+morphological opening. To produce an unfiltered prediction through the
+post-processing adapter, leave simple_post and crf_post disabled. The CLI
+writes the raw prediction and its scores in either mode. Component filtering
+uses the same label image and does not require probability images.
 
 ## Tests
 
@@ -71,14 +73,14 @@ existing pipeline adapter. No patient data is required for these checks.
 
 ## Decision record: structure-specific settings, 4 November 2026
 
-The initial experimental preset was introduced in commit `3f33884`. The table
-below records that initial decision; the current preset at
+The table below records the initial experimental preset; the current preset at
 `configs/connected_components_validation.json` is described in the update below.
 These settings were measured on
 the frozen 100-tree, maximum-depth-20 classifier predictions for validation
 subjects `101107`, `111716`, `115320` and `116524`. The classifier used the other
-16 subjects from the original training directory. The ten original test subjects
-remain unused.
+16 subjects from the original training directory. The connected-component
+experiment reserved the ten original test subjects. The earlier morphology run
+on the shared branch evaluated those ten subjects.
 
 A single global threshold of 6280 gave the best mean Dice on the earlier
 ten-voxel grid, but two patient/tissue pairs became worse. A correctly predicted
@@ -113,7 +115,7 @@ Load it explicitly through the pymia adapter:
 
 ```python
 params = ImagePostProcessingParameters.from_json('configs/connected_components_validation.json')
-filtered = ImagePostProcessing().execute(prediction, params)
+filtered = ConnectedComponentPostProcessing().execute(prediction, params)
 ```
 
 Or pass `component_config='configs/connected_components_validation.json'` with
@@ -128,7 +130,8 @@ python pipeline.py --postprocess_config configs/connected_components_validation.
 This explicitly applies the preset to whatever classifier that invocation
 trains; it does not change the classifier's settings. The course default is still
 one shallow tree, whereas the reported validation used the frozen 100-tree
-model. Omitting the option preserves the original unfiltered baseline.
+model. Without the option, the CLI uses morphological opening. The raw
+prediction is saved separately in both cases.
 
 ## Decision update: class-specific connectivity, 10 November 2026
 
@@ -191,13 +194,13 @@ API are responsible for choosing suitable parameters.
 
 ```python
 params = ImagePostProcessingParameters.from_json('configs/connected_components_validation.json')
-filtered = ImagePostProcessing().execute(prediction, params)
+filtered = ConnectedComponentPostProcessing().execute(prediction, params)
 
 # Direct use, with explicit caller-selected voxel thresholds:
 filtered = filter_small_components(prediction, {1: 8940, 2: 10840, 3: 30, 5: 60},
                                    connectivity={3: 26})
 ```
 
-The default adapter remains neutral. Validation uses the saved 100-tree,
+Zero thresholds leave the prediction unchanged. Validation uses the saved 100-tree,
 maximum-depth-20 classifier predictions; loading these settings into the course
 pipeline does not make them validated for its different default classifier.

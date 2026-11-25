@@ -202,7 +202,7 @@ if __name__ == "__main__":
         '--postprocess_config', '--postprocess-config',
         type=str,
         default=None,
-        help='Optional JSON connected-component preset. Omitting it preserves the unfiltered baseline.'
+        help='Optional JSON connected-component preset. When omitted, post-processing uses morphological opening.'
     )
 
     args = parser.parse_args()

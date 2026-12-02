@@ -2,12 +2,19 @@
 
 Image post-processing aims to alter images such that they depict a desired representation.
 """
+import json
+import math
 import warnings
+from numbers import Real
+from pathlib import Path
 
 import numpy as np
 import pymia.filtering.filter as pymia_fltr
 import scipy.ndimage as ndimage
 import SimpleITK as sitk
+
+from mialab.filtering.connected_components import Connectivity, filter_small_components
+from mialab.filtering.morphology import morphology_image
 
 try:
     import pydensecrf.densecrf as crf
@@ -26,8 +33,6 @@ def simple_crf(probability, sigma=1.0, compat=2.0, iterations=5):
         q = np.exp(-(energy - energy.min(axis=0)))
         q /= q.sum(axis=0)
     return q
-
-from mialab.filtering.morphology import morphology_image
 
 class ImagePostProcessing(pymia_fltr.Filter):
     """Represents a post-processing filter."""
@@ -61,6 +66,108 @@ class ImagePostProcessing(pymia_fltr.Filter):
             str: String representation.
         """
         return 'ImagePostProcessing:\n' \
+            .format(self=self)
+
+
+def _expected_spacing(value):
+    """Validate an optional preset resolution without changing voxel thresholds."""
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise ValueError('expected_spacing_mm must contain three positive finite numbers.')
+    if any(isinstance(item, bool) or not isinstance(item, Real)
+           or not math.isfinite(item) or item <= 0 for item in value):
+        raise ValueError('expected_spacing_mm must contain three positive finite numbers.')
+    return tuple(float(item) for item in value)
+
+
+class ImagePostProcessingParameters(pymia_fltr.FilterParams):
+    """Connected-component filtering parameters; zero preserves the baseline."""
+
+    def __init__(self, min_size_voxels=0, connectivity: Connectivity = 6, expected_spacing_mm=None):
+        self.min_size_voxels = min_size_voxels
+        self.connectivity = connectivity
+        self.expected_spacing_mm = _expected_spacing(expected_spacing_mm)
+
+    @classmethod
+    def from_json(cls, path):
+        """Load an explicit, validated class-specific experimental preset.
+
+        Validation provenance in the JSON documents where a preset was selected;
+        loading it does not establish validity for a different classifier.
+        """
+        config = json.loads(Path(path).read_text(encoding='utf-8'))
+        if not isinstance(config, dict):
+            raise TypeError('The component preset must be a JSON object.')
+        version = config.get('schema_version')
+        if type(version) is not int or version not in (1, 2):
+            raise ValueError('Unsupported component preset schema version.')
+        if version == 2 and 'expected_spacing_mm' not in config:
+            raise ValueError('Component preset schema 2 requires expected_spacing_mm.')
+        if config.get('threshold_unit') != 'voxels':
+            raise ValueError('Component thresholds must be expressed in voxels.')
+        if type(config.get('removal_label')) is not int or config['removal_label'] != 0:
+            raise ValueError('Removed voxels must become background label 0.')
+        connectivity = config.get('connectivity')
+        if isinstance(connectivity, dict) and version == 2:
+            if set(connectivity) != {'1', '2', '3', '4', '5'} or any(
+                    type(value) is not int or value not in (6, 26) for value in connectivity.values()):
+                raise ValueError('Preset connectivity must specify 6 or 26 for tissue labels 1 through 5.')
+            connectivity = {int(label): value for label, value in connectivity.items()}
+        elif type(connectivity) is not int or connectivity not in (6, 26):
+            raise ValueError('Preset connectivity must be 6 or 26, or a schema-2 tissue mapping.')
+        values = config.get('min_size_voxels')
+        if not isinstance(values, dict) or set(values) != {'1', '2', '3', '4', '5'}:
+            raise ValueError('The preset must explicitly specify tissue labels 1 through 5.')
+        if any(type(value) is not int or value < 0 for value in values.values()):
+            raise ValueError('Preset component sizes must be non-negative integers.')
+        if 'expected_spacing_mm' in config and config['expected_spacing_mm'] is None:
+            raise ValueError('An explicit expected_spacing_mm must contain three positive finite numbers.')
+        return cls({int(label): value for label, value in values.items()}, connectivity,
+                   config.get('expected_spacing_mm'))
+
+
+class ConnectedComponentPostProcessing(pymia_fltr.Filter):
+    """Apply label-wise connected-component filtering."""
+
+    def __init__(self):
+        """Initializes a new instance of the ImagePostProcessing class."""
+        super().__init__()
+
+    def execute(self, image: sitk.Image, params: ImagePostProcessingParameters = None) -> sitk.Image:
+        """Removes small connected regions independently for each tissue label.
+
+        Args:
+            image (sitk.Image): The image.
+            params (FilterParams): The parameters.
+
+        Returns:
+            sitk.Image: The post-processed image.
+        """
+
+        if params is None:
+            params = ImagePostProcessingParameters()
+        if not isinstance(params, ImagePostProcessingParameters):
+            raise TypeError('Expected ImagePostProcessingParameters.')
+        if params.expected_spacing_mm is not None:
+            if not isinstance(image, sitk.Image):
+                raise TypeError('image must be a SimpleITK image.')
+            if image.GetDimension() != 3:
+                raise ValueError('image must be a scalar three-dimensional label image.')
+            if not np.allclose(image.GetSpacing(), params.expected_spacing_mm, atol=1e-6, rtol=0):
+                raise ValueError(
+                    'Component preset expects spacing {} mm, received {} mm. '
+                    'Its voxel thresholds have not been validated at this resolution.'
+                    .format(params.expected_spacing_mm, image.GetSpacing()))
+        return filter_small_components(image, params.min_size_voxels, params.connectivity)
+
+    def __str__(self):
+        """Gets a printable string representation.
+
+        Returns:
+            str: String representation.
+        """
+        return 'ConnectedComponentPostProcessing:\n' \
             .format(self=self)
 
 

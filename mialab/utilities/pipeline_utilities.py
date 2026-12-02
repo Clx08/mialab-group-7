@@ -271,7 +271,23 @@ def post_process(img: structure.BrainImage, segmentation: sitk.Image, probabilit
     # construct pipeline
     pipeline = fltr.FilterPipeline()
     if kwargs.get('simple_post', False):
-        pipeline.add_filter(fltr_postp.ImagePostProcessing())
+        config_path = kwargs.get('component_config')
+        explicit_components = 'min_component_size' in kwargs or 'component_connectivity' in kwargs
+        if config_path is not None:
+            if explicit_components:
+                raise ValueError('Use either component_config or explicit component settings, not both.')
+            component_params = fltr_postp.ImagePostProcessingParameters.from_json(config_path)
+        elif explicit_components:
+            component_params = fltr_postp.ImagePostProcessingParameters(
+                kwargs.get('min_component_size', 0), kwargs.get('component_connectivity', 6))
+        else:
+            component_params = None
+
+        if component_params is None:
+            pipeline.add_filter(fltr_postp.ImagePostProcessing())
+        else:
+            pipeline.add_filter(fltr_postp.ConnectedComponentPostProcessing())
+            pipeline.set_param(component_params, len(pipeline.filters) - 1)
     if kwargs.get('crf_post', False):
         pipeline.add_filter(fltr_postp.DenseCRF())
         pipeline.set_param(fltr_postp.DenseCRFParams(img.images[structure.BrainImageTypes.T1w],

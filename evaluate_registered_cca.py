@@ -25,6 +25,7 @@ RAW_HASHES = {
 MODEL_SHA256 = "be56988b9b102dacc7f3040be63e8acdc7d4d201b75632c1247abfd0a87a01cb"
 LABELS = {1: "WhiteMatter", 2: "GreyMatter", 3: "Hippocampus", 4: "Amygdala", 5: "Thalamus"}
 ROOT = Path(__file__).resolve().parent
+REGISTERED_PRESET = ROOT / "configs" / "connected_components_registered.json"
 
 
 def native_dice(image, reference, native_to_atlas):
@@ -51,7 +52,7 @@ def predict(model, atlas, coordinates, folder, transform):
     return raw
 
 
-def evaluate(model_path, data, output, csv_path=None):
+def evaluate(model_path, data, output, csv_path=None, preset=REGISTERED_PRESET):
     if sha256(model_path.read_bytes()).hexdigest() != MODEL_SHA256:
         raise ValueError("The model file does not match the frozen validation forest.")
     if sklearn.__version__ != "1.5.2":
@@ -59,8 +60,7 @@ def evaluate(model_path, data, output, csv_path=None):
     model = joblib.load(model_path)
     atlas = sitk.ReadImage(str(data / "atlas" / "mni_icbm152_t1_tal_nlin_sym_09a.nii.gz"))
     coordinates = sitk.GetArrayFromImage(AtlasCoordinates().execute(atlas)).reshape(-1, 3).astype(np.float32)
-    params = ImagePostProcessingParameters.from_json(
-        str(ROOT / "configs" / "connected_components_validation.json"))
+    params = ImagePostProcessingParameters.from_json(str(preset))
     cca = ConnectedComponentPostProcessing()
     results = []
     for subject, expected in RAW_HASHES.items():
@@ -100,6 +100,8 @@ def evaluate(model_path, data, output, csv_path=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path, help="Path to the frozen forest.joblib.")
+    parser.add_argument("--config", type=Path, default=REGISTERED_PRESET,
+                        help="CCA preset (default: maximum mean Dice on registered validation subjects).")
     parser.add_argument("--csv", type=Path, default=ROOT / "mia-result" / "registered-validation" / "results.csv",
                         help="Full-precision scores for plot_results.py (default: mia-result/registered-validation/results.csv).")
     parser.add_argument("--output", type=Path, help="Optionally save the verified raw masks in atlas space.")
@@ -108,4 +110,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     print(" Subject  Structure          Raw       CCA")
     sitk.ProcessObject.SetGlobalDefaultNumberOfThreads(2)
-    evaluate(args.model, args.data, args.output, args.csv)
+    evaluate(args.model, args.data, args.output, args.csv, args.config)

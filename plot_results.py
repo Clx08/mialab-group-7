@@ -116,7 +116,7 @@ def plot_scores(scores, post_name, registered=False):
     fig.text(.055, .072, "Boxes span the middle 50%. The line marks the median. Each marker in a boxplot represents one subject.",
              fontsize=9, color="#4a606e")
     if registered:
-        fig.text(.055, .035, "Amygdala filtering is disabled in the validation preset.",
+        fig.text(.055, .035, "Exploratory validation scores on the four subjects used to select the filtering parameters.",
                  fontsize=9, color="#4a606e")
     return fig
 

@@ -1,5 +1,41 @@
 # Label-wise 3-D connected-component filtering
 
+## Frozen registered model (four validation subjects)
+
+`evaluate_registered_cca.py` uses `configs/connected_components_registered.json`.
+For each tissue, the selection criterion is the unweighted mean of the four
+subject-level Dice scores in native space. Filtering runs in atlas space and
+voxels removed by the filter become background. The search compares 6 and 26
+neighbors and every whole-voxel size cutoff that changes a predicted mask.
+Every subject receives the same settings for a given tissue. The original
+course adapter and its earlier preset are still available for comparison.
+
+| Tissue | Neighbors | Minimum voxels | Raw Dice | Earlier CCA | Selected CCA |
+|---|---:|---:|---:|---:|---:|
+| White matter | 6 | 4,225 | 0.768892 | 0.794358 | 0.794358 |
+| Grey matter | 6 | 61,535 | 0.605708 | 0.619961 | 0.632044 |
+| Hippocampus | 6 | 223 | 0.489832 | 0.493115 | 0.506359 |
+| Amygdala | 6 | 33 | 0.493012 | 0.493012 | 0.503694 |
+| Thalamus | 6 | 352 | 0.738891 | 0.745611 | 0.749513 |
+
+These are selection-set scores. Repeating selection on three subjects and
+scoring the fourth gives an exploratory mean amygdala Dice of 0.503225.
+Independent test subjects were reserved. In native space the selected filter
+removed 789 false-positive amygdala voxels and one true-positive voxel across
+the four validation subjects.
+
+To reproduce the search using saved atlas-space masks from
+`evaluate_registered_cca.py --output masques_bruts`, run:
+
+```bash
+python optimize_registered_cca.py masques_bruts --data ../data --output my_registered_preset.json
+```
+
+Run the normal evaluation and plot commands to use the selected preset.
+To reproduce the earlier four-subject comparison, supply
+`--config configs/connected_components_validation.json` and a separate
+`--csv` path to the evaluation command.
+
 This module implements Clement's post-processing method. It removes small
 disconnected regions from a predicted segmentation. It does not use ground truth,
 train a classifier, fill holes or select just one largest region per tissue.

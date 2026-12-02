@@ -80,7 +80,8 @@ class SkullStripping(pymia_fltr.Filter):
         # todo: remove the skull from the image by using the brain mask
         warnings.warn('No skull-stripping implemented. Returning unprocessed image.')
 
-        return image
+        return sitk.Mask(image, mask) 
+        #return image
 
     def __str__(self):
         """Gets a printable string representation.

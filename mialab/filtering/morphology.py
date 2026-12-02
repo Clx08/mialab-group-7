@@ -75,15 +75,15 @@ def opening_by_tissue(image):
     segmentation = sitk.GetArrayFromImage(image)
     result = segmentation.copy()
 
-    grey = segmentation == 1
-    white = segmentation == 2
+    white = segmentation == 1
+    grey = segmentation == 2
 
-    grey_opened = binary_opening_3d(grey, radius=1)  # Cube 3 × 3 × 3
+    white_opened = binary_opening_3d(white, radius=1)  # Cube 3 × 3 × 3
     cross = ndimage.generate_binary_structure(3, 1)  # Croix de 7 voxels
-    white_opened = binary_opening_3d(white, footprint=cross)
+    grey_opened = binary_opening_3d(grey, footprint=cross)
 
-    result[grey & ~grey_opened] = 0
     result[white & ~white_opened] = 0
+    result[grey & ~grey_opened] = 0
 
     output = sitk.GetImageFromArray(result)
     output.CopyInformation(image)

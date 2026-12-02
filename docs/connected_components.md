@@ -2,6 +2,35 @@
 
 ## Frozen registered model (four validation subjects)
 
+### Reuse the measurements and segmentations
+
+The normal evaluation writes `mia-result/registered-validation/results.csv` and a
+neighbouring `masks/` directory with the native baseline and CCA segmentations.
+Keep both together when moving results. Each of the 40 rows represents one
+subject, tissue and method. `SUBJECT_ID` is stable across methods; `SUBJECT`
+retains the course's legacy `-PP` suffix. The delimiter is a semicolon.
+
+The CSV includes Dice, precision, recall, IoU, one-vs-rest voxel counts (TP,
+FP, FN, TN), predicted and reference volumes in voxels and mm³, change from
+baseline, the subject's unweighted five-tissue mean, CCA settings, model
+checksum and the relative native-mask path. Macro Dice is repeated across
+the five tissues of a subject/method. A blank precision means that no voxels
+were predicted. The CCA size cutoff is measured in atlas voxels.
+
+```python
+import pandas as pd
+
+results = pd.read_csv("mia-result/registered-validation/results.csv", sep=";",
+                      dtype={"SUBJECT_ID": str})
+print(results.pivot_table(index="LABEL", columns="METHOD", values="DICE", aggfunc="mean"))
+```
+
+`python plot_results.py` reads the CSV alone. Add `--segmentations --data ../data`
+to read the saved masks and the native T1 and reference images for overlays.
+Older three-column CSV files still support Dice plots. To enrich an old run,
+use `--reuse-raw PATH` in the evaluation command if the saved atlas predictions
+are available.
+
 `evaluate_registered_cca.py` uses `configs/connected_components_registered.json`.
 For each tissue, the selection criterion is the unweighted mean of the four
 subject-level Dice scores in native space. Filtering runs in atlas space and

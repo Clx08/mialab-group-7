@@ -4,6 +4,7 @@ import csv
 from hashlib import sha256
 from pathlib import Path
 from statistics import mean
+from tempfile import NamedTemporaryFile
 
 import joblib
 import numpy as np
@@ -36,6 +37,39 @@ def native_dice(image, reference, native_to_atlas):
     return {label: overlap.GetDiceCoefficient(label) for label in LABELS}
 
 
+def tissue_metrics(prediction, reference):
+    """One-vs-rest counts on the entire native grid, including background."""
+    pred = sitk.GetArrayViewFromImage(prediction)
+    ref = sitk.GetArrayViewFromImage(reference)
+    result = {}
+    for label in LABELS:
+        p, r = pred == label, ref == label
+        tp = int(np.count_nonzero(p & r))
+        npred, nref = int(p.sum()), int(r.sum())
+        fp, fn = npred - tp, nref - tp
+        if not nref:
+            raise ValueError(f"Reference lacks expected validation label {label}.")
+        result[label] = dict(DICE=2*tp/(npred+nref), TP=tp, FP=fp, FN=fn,
+                             TN=int(p.size)-tp-fp-fn, PRED_VOXELS=npred, REF_VOXELS=nref,
+                             PRECISION=tp/npred if npred else None, RECALL=tp/nref,
+                             IOU=tp/(nref+fp))
+    return result
+
+
+def save_native_mask(image, directory, subject, method):
+    relative = Path("masks") / f"{subject}_{method}_{sitk.Hash(image)}.mha"
+    target = directory / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=target.parent, suffix=".mha", delete=False) as temp:
+        temporary = Path(temp.name)
+    try:
+        sitk.WriteImage(image, str(temporary), True)
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return relative.as_posix()
+
+
 def predict(model, atlas, coordinates, folder, transform):
     t1 = sitk.ReadImage(str(folder / "T1native.nii.gz"))
     registered = sitk.Resample(t1, atlas, transform, sitk.sitkLinear, 0, sitk.sitkFloat32)
@@ -60,18 +94,27 @@ def load_frozen_model(model_path):
     return joblib.load(model_path)
 
 
-def evaluate(model_path, data, output, csv_path=None, preset=REGISTERED_PRESET):
-    model = load_frozen_model(model_path)
+def evaluate(model_path, data, output, csv_path=None, preset=REGISTERED_PRESET, reuse_raw=None):
     atlas = sitk.ReadImage(str(data / "atlas" / "mni_icbm152_t1_tal_nlin_sym_09a.nii.gz"))
-    coordinates = sitk.GetArrayFromImage(AtlasCoordinates().execute(atlas)).reshape(-1, 3).astype(np.float32)
+    if reuse_raw is None:
+        model = load_frozen_model(model_path)
+        coordinates = sitk.GetArrayFromImage(AtlasCoordinates().execute(atlas)).reshape(-1, 3).astype(np.float32)
     params = ImagePostProcessingParameters.from_json(str(preset))
     cca = ConnectedComponentPostProcessing()
     results = []
+    rows = []
     for subject, expected in RAW_HASHES.items():
         folder = data / "train" / subject
         transform = sitk.ReadTransform(str(folder / "affine.txt"))
-        print(f"Predicting {subject}...", flush=True)
-        raw = predict(model, atlas, coordinates, folder, transform)
+        if reuse_raw is None:
+            print(f"Predicting {subject}...", flush=True)
+            raw = predict(model, atlas, coordinates, folder, transform)
+        else:
+            print(f"Reading saved prediction for {subject}...", flush=True)
+            raw = sitk.ReadImage(str(reuse_raw / f"{subject}_raw.mha"))
+            if any(getattr(raw, prop)() != getattr(atlas, prop)()
+                   for prop in ("GetSize", "GetDirection", "GetSpacing", "GetOrigin")):
+                raise ValueError(f"Saved mask for {subject} is not in the atlas grid.")
         if sitk.Hash(raw) != expected:
             raise ValueError(f"{subject}: raw prediction differs from the reference run.")
         if output is not None:
@@ -79,8 +122,30 @@ def evaluate(model_path, data, output, csv_path=None, preset=REGISTERED_PRESET):
             sitk.WriteImage(raw, str(output / f"{subject}_raw.mha"), True)
         filtered = cca.execute(raw, params)
         reference = sitk.ReadImage(str(folder / "labels_native.nii.gz"))
-        before = native_dice(raw, reference, transform.GetInverse())
-        after = native_dice(filtered, reference, transform.GetInverse())
+        paired = []
+        voxel_mm3 = float(np.prod(reference.GetSpacing()))
+        for method, image in (("baseline", raw), ("CCA", filtered)):
+            native = sitk.Resample(image, reference, transform.GetInverse(), sitk.sitkNearestNeighbor, 0)
+            metrics = tissue_metrics(native, reference)
+            scores = {label: values["DICE"] for label, values in metrics.items()}
+            paired.append(scores)
+            if csv_path is None:
+                continue
+            mask = save_native_mask(native, csv_path.parent, subject, method)
+            for label, name in LABELS.items():
+                values = metrics[label]
+                post = method == "CCA"
+                conn = params.connectivity
+                sizes = params.min_size_voxels
+                rows.append(dict(SUBJECT=subject+"-PP" if post else subject, LABEL=name,
+                                 **values, SUBJECT_ID=subject, METHOD=method, LABEL_ID=label,
+                                 DELTA_DICE=scores[label]-paired[0][label], MACRO_DICE=mean(scores.values()),
+                                 PRED_MM3=values["PRED_VOXELS"]*voxel_mm3,
+                                 REF_MM3=values["REF_VOXELS"]*voxel_mm3, VOXEL_MM3=voxel_mm3,
+                                 CONNECTIVITY=(conn.get(label,6) if isinstance(conn,dict) else conn) if post else None,
+                                 MIN_VOXELS=(sizes.get(label,0) if isinstance(sizes,dict) else sizes) if post else None,
+                                 SPACE="native", MODEL_SHA256=MODEL_SHA256, MASK_PATH=mask))
+        before, after = paired
         results.append((before, after))
         for label, name in LABELS.items():
             print(f"{subject:>8}  {name:<12}  {before[label]:.6f}  {after[label]:.6f}")
@@ -91,19 +156,23 @@ def evaluate(model_path, data, output, csv_path=None, preset=REGISTERED_PRESET):
         print(f"{'MEAN':>8}  {name:<12}  {before:.6f}  {after:.6f}")
     if csv_path is not None:
         csv_path.parent.mkdir(parents=True, exist_ok=True)
-        with csv_path.open("w", newline="", encoding="utf-8") as stream:
-            writer = csv.writer(stream, delimiter=";", lineterminator="\n")
-            writer.writerow(("SUBJECT", "LABEL", "DICE"))
-            for subject, (before, after) in zip(RAW_HASHES, results):
-                for label, name in LABELS.items():
-                    writer.writerow((subject, name, before[label]))
-                    writer.writerow((subject + "-PP", name, after[label]))
+        with NamedTemporaryFile(dir=csv_path.parent, delete=False) as temp:
+            temporary = Path(temp.name)
+        try:
+            with temporary.open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.DictWriter(stream, fieldnames=list(rows[0]), delimiter=";", lineterminator="\n")
+                writer.writeheader()
+                writer.writerows(rows)
+            temporary.replace(csv_path)
+        finally:
+            temporary.unlink(missing_ok=True)
         print(f"Scores saved to {csv_path.resolve()}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path, help="Path to the frozen forest.joblib.")
+    parser.add_argument("--reuse-raw", type=Path, help="Use verified saved atlas-space raw masks instead of running prediction.")
     parser.add_argument("--config", type=Path, default=REGISTERED_PRESET,
                         help="CCA preset (default: maximum mean Dice on registered validation subjects).")
     parser.add_argument("--csv", type=Path, default=ROOT / "mia-result" / "registered-validation" / "results.csv",
@@ -114,4 +183,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     print(" Subject  Structure          Raw       CCA")
     sitk.ProcessObject.SetGlobalDefaultNumberOfThreads(2)
-    evaluate(args.model, args.data, args.output, args.csv, args.config)
+    evaluate(args.model, args.data, args.output, args.csv, args.config, args.reuse_raw)

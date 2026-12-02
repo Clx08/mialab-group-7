@@ -146,7 +146,7 @@ def main():
     if args.segmentations:
         from segmentation_examples import save_examples
         save_examples(subjects, list(TISSUES), scores, args.data, output.parent,
-                      args.raw_dir, args.config)
+                      args.raw_dir, args.config, csv_path=args.csv)
 
 
 if __name__ == "__main__":

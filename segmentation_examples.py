@@ -1,4 +1,7 @@
 """Render native-space MRI overlays for the extreme subject-level macro Dice scores."""
+import csv
+from pathlib import Path
+
 import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap
 from matplotlib.patches import Patch
@@ -85,37 +88,66 @@ def overlay_figure(t1, ref, raw, filtered, subject, rank, means):
     return fig
 
 
-def save_examples(subjects, tissues, scores, data, output, raw_dir=None, config=None):
+def read_mask_paths(csv_path):
+    if csv_path is None:
+        return {}
+    paths = {}
+    with csv_path.open(newline="", encoding="utf-8-sig") as stream:
+        reader = csv.DictReader(stream, delimiter=";")
+        if "MASK_PATH" not in (reader.fieldnames or []):
+            return {}
+        for row in reader:
+            key = row["SUBJECT_ID"], row["METHOD"]
+            relative = Path(row["MASK_PATH"])
+            if row["SPACE"] != "native" or relative.is_absolute() or ".." in relative.parts:
+                raise ValueError("Expected a relative native mask path in the CSV.")
+            path = csv_path.parent / relative
+            if key in paths and paths[key] != path:
+                raise ValueError(f"Conflicting masks for {key}.")
+            paths[key] = path
+    return paths
+
+
+def save_examples(subjects, tissues, scores, data, output, raw_dir=None, config=None, csv_path=None):
     if set(subjects) != set(RAW_HASHES) or set(tissues) != set(LABELS.values()):
         raise ValueError("MRI examples require the four frozen validation subjects and five tissue classes.")
     names = {name: label for label, name in LABELS.items()}
-    atlas = sitk.ReadImage(str(data / "atlas" / "mni_icbm152_t1_tal_nlin_sym_09a.nii.gz"))
-    params = ImagePostProcessingParameters.from_json(str(config or REGISTERED_PRESET))
+    cached = read_mask_paths(csv_path) if raw_dir is None and config is None else {}
     model = coordinates = None
     volumes = {}
     for rank, i in extreme_indices(scores):
         subject = subjects[i]
         folder = data / "train" / subject
         if subject not in volumes:
-            transform = sitk.ReadTransform(str(folder / "affine.txt"))
+
             ref = sitk.ReadImage(str(folder / "labels_native.nii.gz"))
             t1 = sitk.ReadImage(str(folder / "T1native.nii.gz"))
             if any(getattr(ref, prop)() != getattr(t1, prop)()
                    for prop in ("GetSize", "GetSpacing", "GetOrigin", "GetDirection")):
                 raise ValueError(f"T1 and annotation grids differ for {subject}.")
-            if raw_dir is None:
-                if model is None:
-                    model = load_frozen_model(ROOT / "models" / "forest.joblib")
-                    coords = AtlasCoordinates().execute(atlas)
-                    coordinates = sitk.GetArrayFromImage(coords).reshape(-1,3).astype(np.float32)
-                raw = predict(model, atlas, coordinates, folder, transform)
+            if cached:
+                native = [sitk.ReadImage(str(cached[subject, method])) for method in ("baseline", "CCA")]
+                for image in native:
+                    if any(getattr(ref, prop)() != getattr(image, prop)()
+                           for prop in ("GetSize", "GetSpacing", "GetOrigin", "GetDirection")):
+                        raise ValueError(f"Saved segmentation grid differs from the annotation for {subject}.")
             else:
-                raw = sitk.ReadImage(str(raw_dir / f"{subject}_raw.mha"))
-            if sitk.Hash(raw) != RAW_HASHES[subject]:
-                raise ValueError(f"Unexpected baseline mask for {subject}.")
-            filtered = ConnectedComponentPostProcessing().execute(raw, params)
-            native = [sitk.Resample(im, ref, transform.GetInverse(), sitk.sitkNearestNeighbor, 0)
-                      for im in (raw, filtered)]
+                transform = sitk.ReadTransform(str(folder / "affine.txt"))
+                params = ImagePostProcessingParameters.from_json(str(config or REGISTERED_PRESET))
+                if raw_dir is None:
+                    if model is None:
+                        atlas = sitk.ReadImage(str(data / "atlas" / "mni_icbm152_t1_tal_nlin_sym_09a.nii.gz"))
+                        model = load_frozen_model(ROOT / "models" / "forest.joblib")
+                        coords = AtlasCoordinates().execute(atlas)
+                        coordinates = sitk.GetArrayFromImage(coords).reshape(-1,3).astype(np.float32)
+                    raw = predict(model, atlas, coordinates, folder, transform)
+                else:
+                    raw = sitk.ReadImage(str(raw_dir / f"{subject}_raw.mha"))
+                if sitk.Hash(raw) != RAW_HASHES[subject]:
+                    raise ValueError(f"Unexpected baseline mask for {subject}.")
+                filtered = ConnectedComponentPostProcessing().execute(raw, params)
+                native = [sitk.Resample(im, ref, transform.GetInverse(), sitk.sitkNearestNeighbor, 0)
+                          for im in (raw, filtered)]
             volumes[subject] = (t1, ref, *native)
         t1, ref, raw, filtered = volumes[subject]
         actual = np.empty((len(tissues), 2))

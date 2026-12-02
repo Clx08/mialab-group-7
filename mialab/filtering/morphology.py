@@ -2,24 +2,27 @@ import numpy as np
 import SimpleITK as sitk
 from scipy import ndimage
 
-def binary_opening_3d(mask):
+def binary_opening_3d(mask, radius=1, *, footprint=None):
     #3d opening using a 3x3x3 cubic element to structure
     if mask.ndim != 3:
         raise ValueError("Mask must be a 3D array.")
     if mask.dtype != np.bool_:
         raise TypeError("Mask must be boolean type.")
 
-    structure=np.ones((3,3,3), dtype=np.bool_)
+    size=2*radius+1
+
+    structure=np.ones((size,size,size), dtype=np.bool_) if footprint is None else footprint
     return ndimage.binary_opening(mask, structure=structure)
 
-def binary_closing_3d(mask):
+def binary_closing_3d(mask, radius=1):
     #3d closing using a 3x3x3 cubic element to structure
     if mask.ndim != 3:
         raise ValueError("Mask must be a 3D array.")
     if mask.dtype != np.bool_:
         raise TypeError("Mask must be boolean type.")
 
-    structure=np.ones((3,3,3), dtype=np.bool_)
+    size=2*radius+1
+    structure=np.ones((size,size,size), dtype=np.bool_)
     return ndimage.binary_closing(mask, structure=structure)
 
 def opening_for_label(segmentation,label,background_label):
@@ -67,6 +70,24 @@ def morphology_image(image,label,background_label,operation):
     output_image=sitk.GetImageFromArray(result)
     output_image.CopyInformation(image)
     return output_image
+
+def opening_by_tissue(image):
+    segmentation = sitk.GetArrayFromImage(image)
+    result = segmentation.copy()
+
+    grey = segmentation == 1
+    white = segmentation == 2
+
+    grey_opened = binary_opening_3d(grey, radius=1)  # Cube 3 × 3 × 3
+    cross = ndimage.generate_binary_structure(3, 1)  # Croix de 7 voxels
+    white_opened = binary_opening_3d(white, footprint=cross)
+
+    result[grey & ~grey_opened] = 0
+    result[white & ~white_opened] = 0
+
+    output = sitk.GetImageFromArray(result)
+    output.CopyInformation(image)
+    return output
 
 if __name__ == "__main__":
     mask=np.zeros((15,15,15),dtype=bool)
@@ -119,7 +140,7 @@ if __name__ == "__main__":
     assert np.array_equal(result, expected), "Result doesn't match expected output"
     assert np.array_equal(segmentation,original), "Input was modified"
 
-    print("Opening for onelabel test passed")
+    print("Opening for one label test passed")
 
     segmentation=np.zeros((15,15,15),dtype=np.uint8)
     segmentation[4:11,4:11,4:11]=3  
@@ -129,6 +150,7 @@ if __name__ == "__main__":
     segmentation[7,7,8]=1
 
     original=segmentation.copy()
+
     expected=segmentation.copy()
     expected[7,7,7]=3
 
@@ -139,5 +161,3 @@ if __name__ == "__main__":
     assert np.array_equal(segmentation,original), "Input was modified"
 
     print("Closing for onelabel test passed")
-
-

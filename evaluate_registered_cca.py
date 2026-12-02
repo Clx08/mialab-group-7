@@ -1,5 +1,6 @@
 """Reproduce the registered validation predictions with the frozen project forest."""
 import argparse
+import csv
 from hashlib import sha256
 from pathlib import Path
 from statistics import mean
@@ -50,7 +51,7 @@ def predict(model, atlas, coordinates, folder, transform):
     return raw
 
 
-def evaluate(model_path, data, output):
+def evaluate(model_path, data, output, csv_path=None):
     if sha256(model_path.read_bytes()).hexdigest() != MODEL_SHA256:
         raise ValueError("The model file does not match the frozen validation forest.")
     if sklearn.__version__ != "1.5.2":
@@ -84,15 +85,27 @@ def evaluate(model_path, data, output):
         before = mean(raw[label] for raw, _ in results)
         after = mean(filtered[label] for _, filtered in results)
         print(f"{'MEAN':>8}  {name:<12}  {before:.6f}  {after:.6f}")
+    if csv_path is not None:
+        csv_path.parent.mkdir(parents=True, exist_ok=True)
+        with csv_path.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.writer(stream, delimiter=";", lineterminator="\n")
+            writer.writerow(("SUBJECT", "LABEL", "DICE"))
+            for subject, (before, after) in zip(RAW_HASHES, results):
+                for label, name in LABELS.items():
+                    writer.writerow((subject, name, before[label]))
+                    writer.writerow((subject + "-PP", name, after[label]))
+        print(f"Scores saved to {csv_path.resolve()}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path, help="Path to the frozen forest.joblib.")
+    parser.add_argument("--csv", type=Path, default=ROOT / "mia-result" / "registered-validation" / "results.csv",
+                        help="Full-precision scores for plot_results.py (default: mia-result/registered-validation/results.csv).")
     parser.add_argument("--output", type=Path, help="Optionally save the verified raw masks in atlas space.")
     parser.add_argument("--data", type=Path, default=ROOT.parent / "data",
                         help="Course data directory containing train/ (default: ../data).")
     args = parser.parse_args()
     print(" Subject  Structure          Raw       CCA")
     sitk.ProcessObject.SetGlobalDefaultNumberOfThreads(2)
-    evaluate(args.model, args.data, args.output)
+    evaluate(args.model, args.data, args.output, args.csv)

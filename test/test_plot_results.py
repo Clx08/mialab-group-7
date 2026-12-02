@@ -8,9 +8,14 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from plot_results import TISSUES, plot_scores, read_paired_scores
+from segmentation_examples import extreme_indices
 
 
 class TestDicePlot(unittest.TestCase):
+    def test_examples_rank_post_dice_across_subjects_and_tissues(self):
+        scores = np.array([[[.99, .6], [.55, .84]], [[.82, .41], [.1, .7]]])
+        self.assertEqual(extreme_indices(scores), [("best", 0, 1), ("worst", 1, 0)])
+
     def test_pairing_uses_subject_ids_even_when_order_changes(self):
         rows = [f"{subject}{suffix};{label};{value}" for subject, suffix, value in
                 [("B", "-PP", .35), ("A", "", .5), ("A", "-PP", .55), ("B", "", .4)]
@@ -22,8 +27,8 @@ class TestDicePlot(unittest.TestCase):
             np.testing.assert_allclose(scores[:, 0, :], [[.5, .55], [.4, .35]])
             fig = plot_scores(scores, "CCA")
             self.addCleanup(plt.close, fig)
-            self.assertLess(fig.axes[1].get_xlim()[0], -.05)
-            self.assertGreater(fig.axes[1].get_xlim()[1], .05)
+            self.assertLess(fig.axes[1].get_ylim()[0], -.05)
+            self.assertGreater(fig.axes[1].get_ylim()[1], .05)
             path.write_text("SUBJECT;LABEL;DICE\n" + "\n".join(rows[:-1]), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "Missing"):
                 read_paired_scores(path)

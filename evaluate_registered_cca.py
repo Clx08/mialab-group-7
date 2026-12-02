@@ -52,12 +52,16 @@ def predict(model, atlas, coordinates, folder, transform):
     return raw
 
 
-def evaluate(model_path, data, output, csv_path=None, preset=REGISTERED_PRESET):
+def load_frozen_model(model_path):
     if sha256(model_path.read_bytes()).hexdigest() != MODEL_SHA256:
         raise ValueError("The model file does not match the frozen validation forest.")
     if sklearn.__version__ != "1.5.2":
         raise RuntimeError("The frozen forest requires scikit-learn==1.5.2.")
-    model = joblib.load(model_path)
+    return joblib.load(model_path)
+
+
+def evaluate(model_path, data, output, csv_path=None, preset=REGISTERED_PRESET):
+    model = load_frozen_model(model_path)
     atlas = sitk.ReadImage(str(data / "atlas" / "mni_icbm152_t1_tal_nlin_sym_09a.nii.gz"))
     coordinates = sitk.GetArrayFromImage(AtlasCoordinates().execute(atlas)).reshape(-1, 3).astype(np.float32)
     params = ImagePostProcessingParameters.from_json(str(preset))

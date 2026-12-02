@@ -12,9 +12,9 @@ from segmentation_examples import extreme_indices
 
 
 class TestDicePlot(unittest.TestCase):
-    def test_examples_rank_post_dice_across_subjects_and_tissues(self):
-        scores = np.array([[[.99, .6], [.55, .84]], [[.82, .41], [.1, .7]]])
-        self.assertEqual(extreme_indices(scores), [("best", 0, 1), ("worst", 1, 0)])
+    def test_examples_rank_subject_means_not_individual_tissue_extremes(self):
+        scores = np.array([[[.45, .99], [.55, .1]], [[.62, .7], [.66, .7]]])
+        self.assertEqual(extreme_indices(scores), [("best", 1), ("worst", 0)])
 
     def test_pairing_uses_subject_ids_even_when_order_changes(self):
         rows = [f"{subject}{suffix};{label};{value}" for subject, suffix, value in

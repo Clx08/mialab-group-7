@@ -123,7 +123,7 @@ def main():
     parser.add_argument("--output", type=Path, help="Output figure (PNG or PDF); default: dice_by_tissue.png beside CSV.")
     parser.add_argument("--post-label", help="Name of the post-processing method for a supplied CSV.")
     parser.add_argument("--segmentations", action="store_true",
-                        help="Also save the highest and lowest post-CCA tissue/subject overlays.")
+                        help="Save all-tissue MRI overlays for the highest and lowest subject mean post-CCA Dice.")
     parser.add_argument("--data", type=Path, default=ROOT.parent / "data", help="Course data root for MRI overlays.")
     parser.add_argument("--raw-dir", type=Path, help="Optional directory of saved validation atlas-space raw masks.")
     parser.add_argument("--config", type=Path, help="Preset used to produce the CSV (default: registered CCA).")
